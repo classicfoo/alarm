@@ -1,8 +1,8 @@
 package com.classicfoo.alarm;
-import android.Manifest;import android.app.*;import android.content.*;import android.content.pm.PackageManager;import android.graphics.Color;import android.graphics.Typeface;import android.graphics.drawable.GradientDrawable;import android.net.Uri;import android.os.*;import android.provider.Settings;import android.view.*;import android.widget.*;
+import android.Manifest;import android.app.*;import android.media.RingtoneManager;import android.content.*;import android.content.pm.PackageManager;import android.graphics.Color;import android.graphics.Typeface;import android.graphics.drawable.GradientDrawable;import android.net.Uri;import android.os.*;import android.provider.Settings;import android.view.*;import android.widget.*;
 import java.time.*;import java.time.format.DateTimeFormatter;import java.util.*;
 public class MainActivity extends Activity{
- static final int INK=0xff222222,MUTED=0xff6b6b6b,LINE=0xffdddddd;LinearLayout root,rows;TextView status;String sig="";
+ static final int PICK_TONE=42; static final int INK=0xff222222,MUTED=0xff6b6b6b,LINE=0xffdddddd;LinearLayout root,rows;TextView status;String sig="";
  final Handler h=new Handler(Looper.getMainLooper());final Runnable tick=new Runnable(){public void run(){refresh();h.postDelayed(this,1500);}};
  int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
  TextView tx(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;}
@@ -40,7 +40,24 @@ public class MainActivity extends Activity{
  if(a!=null)b.setNeutralButton("Delete",(d,k)->new AlertDialog.Builder(this).setTitle("Delete this alarm?").setNegativeButton("Cancel",null).setPositiveButton("Delete",(x,y)->{try{Alarms.remove(this,a.id);sig="";refresh();}catch(Exception e){toast("Could not delete alarm");}}).show());
  AlertDialog dialog=b.create();dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{int n=Integer.parseInt(count.getText().toString());if(n<0||n>366)throw new IllegalArgumentException();String title=label.getText().toString().trim();if(title.isEmpty())title="Alarm";if(title.length()>80)throw new IllegalArgumentException();String zone=a==null?ZoneId.systemDefault().getId():a.zone;String first=value[0].withSecond(0).withNano(0).format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));if(AlarmMath.next(first,zone,n,System.currentTimeMillis())==0){toast("Choose a future alarm time");return;}Alarms.A next=Alarms.make(title,first,zone,n);if(a!=null)next.id=a.id;boolean ok=Alarms.put(this,next);dialog.dismiss();sig="";refresh();if(!ok||!Alarms.notifications(this))permissions();}catch(Exception e){toast("Check label, time and repeat count");}});
  }
- void menu(View v){PopupMenu m=new PopupMenu(this,v);m.getMenu().add("Connect Dot");m.getMenu().add("Sync now");m.getMenu().add("Alarm permissions");if(SyncJob.paired(this))m.getMenu().add("Disconnect Dot");m.setOnMenuItemClickListener(i->{switch(i.getTitle().toString()){case "Connect Dot":pair();break;case "Sync now":if(!SyncJob.paired(this))pair();else SyncJob.schedule(this);break;case "Alarm permissions":permissions();break;case "Disconnect Dot":new AlertDialog.Builder(this).setMessage("Disconnect remote scheduling? Local alarms stay on your phone.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,w)->{SyncJob.disconnect(this);refresh();}).show();break;}return true;});m.show();}
+ void menu(View v){PopupMenu m=new PopupMenu(this,v);m.getMenu().add("Alarm tone");m.getMenu().add("Connect Dot");m.getMenu().add("Sync now");m.getMenu().add("Alarm permissions");if(SyncJob.paired(this))m.getMenu().add("Disconnect Dot");m.setOnMenuItemClickListener(i->{switch(i.getTitle().toString()){case "Alarm tone":pickTone();break;case "Connect Dot":pair();break;case "Sync now":if(!SyncJob.paired(this))pair();else SyncJob.schedule(this);break;case "Alarm permissions":permissions();break;case "Disconnect Dot":new AlertDialog.Builder(this).setMessage("Disconnect remote scheduling? Local alarms stay on your phone.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,w)->{SyncJob.disconnect(this);refresh();}).show();break;}return true;});m.show();}
+ void pickTone(){
+ Intent i=new Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE,RingtoneManager.TYPE_ALARM)
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE,"Alarm tone")
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT,true)
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,TonePrefs.defaultUri())
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT,false)
+   .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,TonePrefs.chosen(this));
+ try{startActivityForResult(i,PICK_TONE);}catch(ActivityNotFoundException ex){toast("No alarm tone picker available on this device");}
+ }
+ @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+ super.onActivityResult(requestCode,resultCode,data);
+ if(requestCode!=PICK_TONE||resultCode!=RESULT_OK||data==null)return;
+ Uri selected=data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+ if(TonePrefs.save(this,selected))toast("Alarm tone: "+TonePrefs.title(this));
+ else toast("Choose an audible alarm tone");
+ }
  void pair(){LinearLayout l=col();l.setPadding(dp(20),dp(10),dp(20),0);l.addView(tx("Enter a one-time code from Dot. This lets Dot schedule alarms and make individual changes or deletions you request to Dot-created alarms. Local edits are protected. Ringing is local once received.",14,MUTED));EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);e.setHint("Pairing code");l.addView(e);new AlertDialog.Builder(this).setTitle("Connect Dot").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Connect",(d,k)->{String code=e.getText().toString().trim().toLowerCase(Locale.ROOT);if(!code.matches("[0-9a-f]{32}")){toast("Enter the 32-character code");return;}new Thread(()->{try{SyncJob.pair(this,code);runOnUiThread(()->{toast("Connected");refresh();});}catch(Exception ex){runOnUiThread(()->toast("Pairing failed; check internet and code"));}}).start();}).show();}
  void toast(String t){Toast.makeText(this,t,Toast.LENGTH_SHORT).show();}
 }
