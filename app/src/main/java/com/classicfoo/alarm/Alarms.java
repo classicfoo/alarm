@@ -35,6 +35,44 @@ final class Alarms{
         if(!allowed(c)||!notifications(c)||AlarmMath.next(a.first,a.zone,a.count,System.currentTimeMillis())==0||LocalDateTime.parse(a.first).atZone(ZoneId.of(a.zone)).toInstant().toEpochMilli()<=System.currentTimeMillis())return false;
         return put(c,a)&&receipts.edit().putBoolean(a.id,true).commit();
     }
+    // Remote changes apply only to alarms previously created and acknowledged by this paired app.
+    // Expected fields guard against overwriting a user's local edits. The local enabled state is never overridden.
+    static boolean matches(A a,JSONObject j)throws Exception{return a!=null&&a.label.equals(j.getString("label"))&&a.first.equals(j.getString("first"))&&a.zone.equals(j.getString("zone"))&&a.count==j.getInt("count");}
+    static synchronized String applyRemoteChange(Context c,JSONObject j)throws Exception{
+        String key=j.getString("id"),id=j.getString("target"),op=j.getString("op");
+        if(!key.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{32}"))throw new IllegalArgumentException();
+        android.content.SharedPreferences receipts=c.getSharedPreferences("change-receipts",0);
+        String previous=receipts.getString(key,"");if(!previous.isEmpty())return previous;
+        if(j.getDouble("expires")*1000<=System.currentTimeMillis())return null;
+        String result;
+        if(!c.getSharedPreferences("remote-receipts",0).getBoolean(id,false))result="missing";
+        else{
+            ArrayList<A> all=list(c);A old=find(all,id);JSONObject expected=j.getJSONObject("expected");
+            if(old==null)result="delete".equals(op)?"applied":"missing";
+            else if("edit".equals(op)){
+                JSONObject replacement=j.getJSONObject("replacement");A changed=A.from(new JSONObject(replacement.toString()).put("id",id));
+                if(matches(old,replacement))result="applied"; // idempotent after an interrupted ACK.
+                else if(!matches(old,expected))result="conflict";
+                else if(old.first.equals(changed.first)&&old.zone.equals(changed.zone)&&old.count==changed.count){
+                    // Label-only updates do not cancel, reschedule or create a new alarm.
+                    old.label=changed.label;save(c,all);result="applied";
+                }else{
+                    // Schedule changes preserve a local disable and never reactivate a completed alarm.
+                    if(!old.enabled||!allowed(c)||!notifications(c)||AlarmMath.next(changed.first,changed.zone,changed.count,System.currentTimeMillis())==0)return null;
+                    if(LocalDateTime.parse(changed.first).atZone(ZoneId.of(changed.zone)).toInstant().toEpochMilli()<=System.currentTimeMillis())return null;
+                    changed.enabled=old.enabled;changed.missed=old.missed;
+                    try{if(!put(c,changed))throw new java.io.IOException("Arm failed");}
+                    catch(Exception e){try{put(c,old);}catch(Exception ignored){}return null;}
+                    result="applied";
+                }
+            }else if("delete".equals(op)){
+                if(!matches(old,expected))result="conflict";
+                else{all.remove(old);save(c,all);cancel(c,old);result="applied";}
+            }else throw new IllegalArgumentException();
+        }
+        if(!receipts.edit().putString(key,result).commit())throw new java.io.IOException("Receipt could not be saved");
+        return result;
+    }
     static synchronized void toggle(Context c,String id,boolean enable)throws Exception{A a=get(c,id);if(a==null)return;a.enabled=enable;put(c,a);}
     static synchronized void remove(Context c,String id)throws Exception{ArrayList<A> all=list(c);A a=find(all,id);if(a!=null){cancel(c,a);all.remove(a);save(c,all);}}
     static synchronized void rearm(Context c){
